@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Salesforce Health Grader — CRM Hacker</title>
+<style>
+  :root { --bg:#0b0d10; --panel:#12161b; --muted:#8aa0b6; --text:#e8f0fb; --accent:#5ad3a6; --bad:#ff6b6b; --warn:#ffd166; --good:#67e480; --brand:#27c3ff; }
+  *{box-sizing:border-box} body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text)}
+  .wrap{max-width:1100px;margin:0 auto;padding:24px}
+  .card{background:var(--panel);border:1px solid #20262d;border-radius:14px;padding:20px;margin:16px 0}
+  h1{margin:0 0 8px;font-size:26px} h2{margin:8px 0 6px;font-size:18px}
+  p,li{color:var(--muted)} label{display:block;margin:6px 0 4px}
+  input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid #2a323b;background:#0f1317;color:var(--text)}
+  button{cursor:pointer;border:0;border-radius:10px;padding:10px 14px;background:var(--brand);color:#041018;font-weight:700}
+  button.secondary{background:#1f2a33;color:var(--text)} button.ghost{background:transparent;border:1px solid #2a323b;color:var(--text)}
+  .row{display:flex;gap:16px;flex-wrap:wrap} .col{flex:1 1 280px}
+  .muted{color:var(--muted)} .ok{color:var(--good)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+  .step{display:inline-block;padding:6px 10px;border-radius:999px;background:#11161c;border:1px solid #20262d;color:var(--muted);font-size:12px;margin-right:6px}
+  .score{display:flex;align-items:center;gap:18px}
+  .dial{width:120px;height:120px;border-radius:50%;background:conic-gradient(var(--accent) 0deg, var(--accent) 0deg, #1b222a 0deg 360deg);display:grid;place-items:center;border:6px solid #0e1318}
+  .dial span{font-size:26px;font-weight:800}
+  table{width:100%;border-collapse:collapse;margin-top:8px}
+  th,td{border-bottom:1px solid #1e242c;padding:10px 8px;text-align:left;font-size:14px}
+  tr:last-child td{border-bottom:0}
+  .tag{display:inline-block;font-size:11px;padding:3px 8px;border:1px solid #2a323b;border-radius:999px;margin-right:6px;color:var(--muted)}
+  .gate{padding:12px;border:1px dashed #2a323b;border-radius:12px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .toast{position:fixed;right:16px;bottom:16px;background:#0e151b;border:1px solid #22303a;color:#cfe7ff;padding:10px 14px;border-radius:10px;display:none}
+  .small{font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <span class="step">Step 1</span>
+    <h1>How healthy is your Salesforce?</h1>
+    <p>Connect your org. In ~60 seconds you’ll get a score, a grade, and prioritized fixes. We only read **counts & IDs** in your browser — nothing is stored.</p>
+    <div class="row">
+      <div class="col">
+        <label>Name</label>
+        <input id="name" placeholder="Ada Lovelace"/>
+      </div>
+      <div class="col">
+        <label>Email</label>
+        <input id="email" placeholder="ada@company.com" type="email"/>
+      </div>
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button id="btnLogin">Connect Salesforce</button>
+      <button id="btnLogout" class="secondary" style="display:none">Disconnect</button>
+      <button id="btnScan" class="ghost" disabled>Run scan</button>
+    </div>
+    <p id="corsNote" class="small muted" style="display:none;margin-top:10px">
+      Heads-up: your org may need to add this site to its <b>CORS allowlist</b> (Setup → CORS → Add Origin) and enable “CORS for OAuth endpoints”.
+      Once an admin does that, click <b>Run scan</b> again.  <!-- cites: turn0search0, turn0search3 -->
+    </p>
+  </div>
+
+  <div id="results" class="card" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div>
+        <span class="step">Step 2</span>
+        <h2>Your health score</h2>
+        <div class="muted small">Weighted across opportunity hygiene, data completeness, activity adoption, permissions, and license hygiene.</div>
+      </div>
+      <div class="score">
+        <div class="dial" id="dial"><span id="score">--</span></div>
+        <div>
+          <div style="font-size:32px;font-weight:800" id="grade">–</div>
+          <div class="muted small" id="summaryLine">Awaiting scan…</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:12px">
+      <span class="tag">Opp contact roles</span>
+      <span class="tag">Activity logging</span>
+      <span class="tag">Stale stages</span>
+      <span class="tag">Renewal planning</span>
+      <span class="tag">Accounts ↔ contacts</span>
+      <span class="tag">Lead completeness</span>
+      <span class="tag">Permissions</span>
+      <span class="tag">Permset sprawl</span>
+      <span class="tag">Inactive users</span>
+    </div>
+
+    <table id="metricsTbl">
+      <thead>
+        <tr><th>Check</th><th>Status</th><th>Bad/Total</th><th>Weight</th><th class="small muted">Sample IDs</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+
+    <div class="row" style="margin-top:14px">
+      <div class="col">
+        <div class="card" style="margin:0;background:#0e141a">
+          <h2>Preview PDF (ungated)</h2>
+          <p class="small muted">A 1-pager with your score, grade, and top 5 fixes.</p>
+          <button id="btnPreview">Download preview PDF</button>
+        </div>
+      </div>
+      <div class="col">
+        <div class="card" style="margin:0;background:#0e141a">
+          <h2>Full Report (gated)</h2>
+          <p class="small muted">Complete documentation (all checks, methods, and samples) in one PDF.</p>
+          <div class="gate">
+            <div class="small muted">Enter your email above, then unlock.</div>
+            <div style="display:flex;gap:8px">
+              <button id="btnUnlock" class="secondary">Unlock</button>
+              <button id="btnFull" disabled>Download full report</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div id="tech" class="card">
+    <h2>How this works</h2>
+    <ul>
+      <li>Browser-only OAuth 2.0 <b>PKCE</b> (no secret). We call the REST API and Tooling API directly from your browser.</li>
+      <li>If your org blocks cross-origin calls, add this site to the org’s <b>CORS allowlist</b> and enable “CORS for OAuth endpoints”.</li>
+      <li>We fetch <b>counts & record IDs only</b>. Nothing is stored server-side.</li>
+    </ul>
+    <p class="small muted">Refs: Salesforce PKCE; CORS allowlist + OAuth endpoints; Relationship queries. <!-- cites: turn0search2 turn0search3 turn0search0 turn0search14 --></p>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- libs -->
+<script src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js"></script>
+
+<script>
+/*** CONFIG ———— edit these two and you’re off ***/
+const SF_CLIENT_ID  = 'YOUR_CONNECTED_APP_CONSUMER_KEY';
+const REDIRECT_URI  = 'https://YOUR_GITHUB_PAGES_URL/index.html';
+const LOGIN_DOMAIN  = 'https://login.salesforce.com'; // change to test.salesforce.com for sandboxes
+
+/*** Simple state ***/
+const state = {
+  token: null, instanceUrl: null, idUrl: null, username: null,
+  metrics: [], score: 0, grade: '-', samples: {}
+};
+
+/*** Utility ***/
+const qs = (s, el=document)=>el.querySelector(s);
+const qsa= (s, el=document)=>Array.from(el.querySelectorAll(s));
+const toast=(msg)=>{ const t=qs('#toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',3000); };
+const setDial = (pct) => {
+  const deg = Math.round((pct/100)*360);
+  qs('#dial').style.background = `conic-gradient(var(--accent) 0deg ${deg}deg,#1b222a ${deg}deg 360deg)`;
+  qs('#score').textContent = isFinite(pct) ? Math.round(pct) : '--';
+};
+
+/*** OAuth PKCE ***/
+function base64url(buf){return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
+async function sha256(str){const enc=new TextEncoder().encode(str);const hash=await crypto.subtle.digest('SHA-256',enc);return base64url(hash)}
+function randStr(len=64){const a=new Uint8Array(len);crypto.getRandomValues(a);return Array.from(a).map(b=>('0'+b.toString(16)).slice(-2)).join('')}
+async function startLogin(){
+  const codeVerifier = randStr(64);
+  const codeChallenge = await sha256(codeVerifier);
+  const url = new URL(LOGIN_DOMAIN + '/services/oauth2/authorize');
+  url.search = new URLSearchParams({
+    response_type: 'code',
+    client_id: SF_CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+    prompt: 'login',
+    scope: 'api refresh_token offline_access id web'
+  });
+  sessionStorage.setItem('pkce_verifier', codeVerifier);
+  location.assign(url.toString());
+}
+async function handleCallback(){
+  const params = new URLSearchParams(location.search);
+  const code = params.get('code');
+  if(!code) return;
+  history.replaceState({}, document.title, REDIRECT_URI); // clean URL
+  const code_verifier = sessionStorage.getItem('pkce_verifier');
+  const body = new URLSearchParams({
+    grant_type:'authorization_code',
+    code, client_id: SF_CLIENT_ID, redirect_uri: REDIRECT_URI, code_verifier
+  });
+  try{
+    const res = await fetch(LOGIN_DOMAIN + '/services/oauth2/token', {
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body
+    });
+    if(!res.ok){ throw new Error('Token exchange failed'); }
+    const tok = await res.json();
+    state.token = tok.access_token;
+    state.instanceUrl = tok.instance_url;
+    state.idUrl = tok.id;
+    qs('#btnLogin').style.display='none';
+    qs('#btnLogout').style.display='inline-block';
+    qs('#btnScan').disabled=false;
+    toast('Connected to Salesforce');
+    // fetch user info (nice-to-have)
+    try{
+      const me = await sfGet(tok.id);
+      state.username = me.username || me.preferred_username || '';
+    }catch(e){}
+  }catch(e){
+    toast('Login failed. Check CORS or Connected App settings.');
+  }
+}
+
+/*** Salesforce fetch helpers ***/
+async function sfFetch(path, opts={}){
+  if(!state.token || !state.instanceUrl) throw new Error('Not authenticated');
+  const url = path.startsWith('http') ? path : (state.instanceUrl + path);
+  const res = await fetch(url, {
+    method: opts.method || 'GET',
+    headers:{ 'Authorization':'Bearer ' + state.token, 'Accept':'application/json' },
+  });
+  // CORS hint: opaque/blocked → show note
+  if(res.type === 'opaque' || res.status===0){ qs('#corsNote').style.display='block'; throw new Error('CORS blocked'); }
+  if(!res.ok){ const tx = await res.text(); throw new Error(tx || ('HTTP '+res.status)); }
+  return res.json();
+}
+const sfGet = (path)=>sfFetch(path);
+
+/*** Metric definitions ***/
+// We use COUNT() queries for speed; samples fetch up to 5 record Ids for context.
+const METRICS = [
+  { id:'opp_no_primary_cr', label:'Open Opportunities without a Primary Contact Role', weight:15,
+    bad:`SELECT COUNT() FROM Opportunity WHERE IsClosed = FALSE AND Id NOT IN (SELECT OpportunityId FROM OpportunityContactRole WHERE IsPrimary = TRUE)`,
+    total:`SELECT COUNT() FROM Opportunity WHERE IsClosed = FALSE`,
+    sample:`SELECT Id, Name FROM Opportunity WHERE IsClosed = FALSE AND Id NOT IN (SELECT OpportunityId FROM OpportunityContactRole WHERE IsPrimary = TRUE) LIMIT 5`,
+    note:'Primary Contact Roles drive attribution and handoffs.' },
+  { id:'opp_no_activity', label:'Open Opportunities with no activity ever', weight:10,
+    // Use LastActivityDate (faster & safer across org nuances)
+    bad:`SELECT COUNT() FROM Opportunity WHERE IsClosed = FALSE AND LastActivityDate = NULL`,
+    total:`SELECT COUNT() FROM Opportunity WHERE IsClosed = FALSE`,
+    sample:`SELECT Id, Name FROM Opportunity WHERE IsClosed = FALSE AND LastActivityDate = NULL LIMIT 5`,
+    note:'No Tasks/Events logged → ghost pipeline.' },
+  { id:'opp_stale_stage', label:'Open Opportunities with stale stage (30+ days unchanged)', weight:8,
+    bad:`SELECT COUNT() FROM Opportunity WHERE IsClosed = FALSE AND LastStageChangeDate < LAST_N_DAYS:30`,
+    total:`SELECT COUNT() FROM Opportunity WHERE IsClosed = FALSE`,
+    sample:`SELECT Id, Name FROM Opportunity WHERE IsClosed = FALSE AND LastStageChangeDate < LAST_N_DAYS:30 LIMIT 5`,
+    note:'Stagnation indicates stuck deals.' }, // LastStageChangeDate exists on Opportunity. (community refs)
+  { id:'no_renewal_plan', label:'Won New Business without any future-dated Renewal', weight:7,
+    bad:`SELECT COUNT() FROM Opportunity WHERE IsWon = TRUE AND (Type = 'New Business' OR Type LIKE 'New%') AND AccountId NOT IN (SELECT AccountId FROM Opportunity WHERE (Type LIKE 'Renewal%' OR Name LIKE '%Renew%') AND CloseDate > TODAY)`,
+    total:`SELECT COUNT() FROM Opportunity WHERE IsWon = TRUE AND (Type = 'New Business' OR Type LIKE 'New%')`,
+    sample:`SELECT Id, Name FROM Opportunity WHERE IsWon = TRUE AND (Type = 'New Business' OR Type LIKE 'New%') AND AccountId NOT IN (SELECT AccountId FROM Opportunity WHERE (Type LIKE 'Renewal%' OR Name LIKE '%Renew%') AND CloseDate > TODAY) LIMIT 5`,
+    note:'Renewal pipeline hygiene.' },
+  { id:'acct_zero_contacts', label:'Accounts with no Contacts', weight:8,
+    bad:`SELECT COUNT() FROM Account WHERE IsPersonAccount = FALSE AND Id NOT IN (SELECT AccountId FROM Contact)`,
+    total:`SELECT COUNT() FROM Account WHERE IsPersonAccount = FALSE`,
+    sample:`SELECT Id, Name FROM Account WHERE IsPersonAccount = FALSE AND Id NOT IN (SELECT AccountId FROM Contact) LIMIT 5`,
+    note:'Account hygiene' },
+  { id:'contact_incomplete', label:'Contacts missing key fields (Email/Phone/Title)', weight:8,
+    bad:`SELECT COUNT() FROM Contact WHERE (Email = NULL OR Email = '') OR Phone = NULL OR Title = NULL`,
+    total:`SELECT COUNT() FROM Contact`,
+    sample:`SELECT Id, Name FROM Contact WHERE (Email = NULL OR Email = '') OR Phone = NULL OR Title = NULL LIMIT 5`,
+    note:'Contact completeness' },
+  { id:'lead_hygiene', label:'Leads missing essentials (Email+Phone missing or LeadSource missing)', weight:9,
+    bad:`SELECT COUNT() FROM Lead WHERE ((Email = NULL AND Phone = NULL) OR LeadSource = NULL)`,
+    total:`SELECT COUNT() FROM Lead`,
+    sample:`SELECT Id, Name FROM Lead WHERE ((Email = NULL AND Phone = NULL) OR LeadSource = NULL) LIMIT 5`,
+    note:'Lead readiness' },
+  { id:'activity_adoption', label:'Sellers logging any activity in last 30 days', weight:10, invert:true,
+    // count distinct activity owners vs active standard users
+    good:`SELECT COUNT_DISTINCT(OwnerId) FROM Task WHERE CreatedDate = LAST_N_DAYS:30`,
+    total:`SELECT COUNT() FROM User WHERE IsActive = TRUE AND UserType = 'Standard'`,
+    sample:`SELECT OwnerId FROM Task WHERE CreatedDate = LAST_N_DAYS:30 GROUP BY OwnerId LIMIT 5`,
+    note:'Adoption signal' },
+  { id:'over_permed', label:'Users with over-broad profile perms (ModifyAllData/ViewAllData)', weight:8,
+    bad:`SELECT COUNT() FROM User WHERE IsActive = TRUE AND (Profile.PermissionsModifyAllData = TRUE OR Profile.PermissionsViewAllData = TRUE)`,
+    total:`SELECT COUNT() FROM User WHERE IsActive = TRUE`,
+    sample:`SELECT Id, Name FROM User WHERE IsActive = TRUE AND (Profile.PermissionsModifyAllData = TRUE OR Profile.PermissionsViewAllData = TRUE) LIMIT 5`,
+    note:'Least privilege principle' },
+  { id:'permset_sprawl', label:'Users with 10+ Permission Sets', weight:4,
+    // Find assignees with many PSAs
+    badAgg:`SELECT AssigneeId, COUNT(Id) c FROM PermissionSetAssignment GROUP BY AssigneeId HAVING COUNT(Id) >= 10`,
+    total:`SELECT COUNT() FROM User WHERE IsActive = TRUE`,
+    sampleAgg:`SELECT AssigneeId, COUNT(Id) c FROM PermissionSetAssignment GROUP BY AssigneeId HAVING COUNT(Id) >= 10 LIMIT 5`,
+    note:'Access sprawl' },
+  { id:'inactive_users', label:'Provisioned but inactive (no login in 90 days or never)', weight:3,
+    bad:`SELECT COUNT() FROM User WHERE IsActive = TRUE AND (LastLoginDate = NULL OR LastLoginDate < LAST_N_DAYS:90)`,
+    total:`SELECT COUNT() FROM User WHERE IsActive = TRUE`,
+    sample:`SELECT Id, Name FROM User WHERE IsActive = TRUE AND (LastLoginDate = NULL OR LastLoginDate < LAST_N_DAYS:90) LIMIT 5`,
+    note:'License hygiene' },
+];
+
+/*** Scan runner ***/
+async function runScan(){
+  qs('#corsNote').style.display='none';
+  qs('#results').style.display='block';
+  renderMetricsLoading();
+
+  // helper to run COUNT()
+  async function countSOQL(q){
+    const r = await sfGet(`/services/data/v61.0/query?q=${encodeURIComponent(q)}`);
+    return r.totalSize ?? (r.records? r.records.length : 0);
+  }
+  async function sampleSOQL(q){
+    try{
+      const r = await sfGet(`/services/data/v61.0/query?q=${encodeURIComponent(q)}`);
+      const ids = (r.records||[]).map(r=>r.Id || r.AssigneeId).slice(0,5);
+      return ids;
+    }catch(e){ return []; }
+  }
+
+  const results = [];
+  for(const m of METRICS){
+    try{
+      if(m.id==='permset_sprawl'){
+        // aggregate query: count assignees with >=10
+        const badAgg = await sfGet(`/services/data/v61.0/query?q=${encodeURIComponent(m.badAgg)}`);
+        const bad = (badAgg.records||[]).length;
+        const total = await countSOQL(m.total);
+        const sampleAgg = await sfGet(`/services/data/v61.0/query?q=${encodeURIComponent(m.sampleAgg)}`);
+        const sampleIds = (sampleAgg.records||[]).map(r=>r.AssigneeId).slice(0,5);
+        results.push(calcMetric(m, bad, total, sampleIds));
+      }else if(m.invert){
+        const good = await countSOQL(m.good);
+        const total = await countSOQL(m.total);
+        results.push(calcMetric(m, total - good, total, [])); // invert (bad = not logging)
+      }else{
+        const [bad, total, sampleIds] = await Promise.all([
+          countSOQL(m.bad),
+          countSOQL(m.total),
+          sampleSOQL(m.sample)
+        ]);
+        results.push(calcMetric(m, bad, total, sampleIds));
+      }
+    }catch(e){
+      results.push({id:m.id,label:m.label,weight:m.weight,status:'error',bad:0,total:0,score:0, samples:[], note:m.note, err:e.message});
+    }
+  }
+
+  state.metrics = results;
+  const overall = weightedScore(results);
+  state.score = overall;
+  state.grade = letter(overall);
+  setDial(overall);
+  qs('#grade').textContent = state.grade;
+  qs('#summaryLine').textContent = topSummary(results);
+  renderMetricsTable(results);
+  qs('#btnPreview').disabled = false;
+  qs('#btnFull').disabled = !qs('#email').value;
+}
+
+function calcMetric(m, bad, total, samples){
+  const pct = total>0 ? (1 - (bad/total))*100 : 100;
+  return { id:m.id, label:m.label, weight:m.weight, bad, total, score: Math.max(0, Math.min(100, pct)), samples, note:m.note, status:'ok' };
+}
+function weightedScore(metrics){
+  let w=0, acc=0; for(const m of metrics){ w+=m.weight; acc+= (isFinite(m.score)?m.score:0) * m.weight; }
+  return w>0 ? acc/w : 0;
+}
+function letter(s){ if(s>=90) return 'A'; if(s>=80) return 'B'; if(s>=70) return 'C'; if(s>=60) return 'D'; return 'F'; }
+function topSummary(m){
+  const worst = [...m].sort((a,b)=>a.score-b.score).slice(0,3).map(x=>x.label.split('(')[0].trim());
+  return 'Biggest fixes: ' + worst.join(', ') + '.';
+}
+
+function renderMetricsLoading(){
+  const tbody = qs('#metricsTbl tbody'); tbody.innerHTML='';
+  METRICS.forEach(m=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${m.label}</td><td class="muted">scanning…</td><td class="muted">—</td><td>${m.weight}</td><td class="small muted">—</td>`;
+    tbody.appendChild(tr);
+  });
+}
+function renderMetricsTable(metrics){
+  const tbody = qs('#metricsTbl tbody'); tbody.innerHTML='';
+  metrics.forEach(m=>{
+    const status = m.status==='error' ? `<span class="warn">error</span>` :
+                   m.score>=90 ? `<span class="ok">good</span>` :
+                   m.score>=70 ? `<span class="warn">needs attention</span>` : `<span class="bad">poor</span>`;
+    const ratio = `${m.bad}/${m.total}`;
+    const ids = (m.samples||[]).map(x=>`<code class="small">${x}</code>`).join(' ');
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${m.label}</td><td>${status}</td><td>${ratio}</td><td>${m.weight}</td><td class="small">${ids||'<span class="muted">—</span>'}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+/*** PDFs ***/
+function makePreviewHTML(){
+  const s = Math.round(state.score), g = state.grade;
+  const worst = [...state.metrics].sort((a,b)=>a.score-b.score).slice(0,5);
+  return `
+    <div style="font-family:Inter,Arial;padding:24px;max-width:760px">
+      <h1 style="margin:0 0 8px">Salesforce Health — Preview</h1>
+      <div style="color:#666;margin-bottom:16px">Generated locally — ${new Date().toLocaleString()}</div>
+      <div style="display:flex;gap:16px;align-items:center;margin:14px 0 24px">
+        <div style="width:110px;height:110px;border-radius:50%;
+             background:conic-gradient(#3ad4a0 0deg ${(s/100)*360}deg,#eee ${(s/100)*360}deg 360deg);
+             display:grid;place-items:center;border:6px solid #f7f7f7">
+          <div style="font-size:22px;font-weight:800">${s}</div>
+        </div>
+        <div>
+          <div style="font-size:34px;font-weight:800">Grade: ${g}</div>
+          <div style="color:#777">Top 5 opportunities to improve</div>
+          <ol>
+            ${worst.map(w=>`<li>${w.label} — <b>${Math.round(w.score)}%</b></li>`).join('')}
+          </ol>
+        </div>
+      </div>
+      <p style="color:#777;font-size:12px">Preview includes score and top fixes only. Full methodology + all checks are inside the gated full report.</p>
+      <hr/>
+      <p style="font-size:12px;color:#777">© CRM Hacker — Salesforce Health Grader</p>
+    </div>`;
+}
+function makeFullHTML(){
+  const rows = state.metrics.map(m=>`
+    <tr><td>${m.label}</td><td>${m.bad}/${m.total}</td><td>${Math.round(m.score)}%</td><td>${m.weight}</td><td>${(m.samples||[]).join(', ')||'—'}</td></tr>
+  `).join('');
+  return `
+    <div style="font-family:Inter,Arial;padding:24px;max-width:760px">
+      <h1 style="margin:0 0 8px">Salesforce Health — Full Report</h1>
+      <div style="color:#666;margin-bottom:10px">Generated for ${escapeHtml(qs('#name').value||'—')} &lt;${escapeHtml(qs('#email').value||'—')}&gt; on ${new Date().toLocaleString()}</div>
+      <div style="margin:10px 0 18px"><b>Score:</b> ${Math.round(state.score)} — <b>Grade:</b> ${state.grade}</div>
+      <h3>Checks & Results</h3>
+      <table style="border-collapse:collapse;width:100%">
+        <thead><tr><th align="left">Check</th><th align="left">Bad/Total</th><th align="left">Pass</th><th align="left">Weight</th><th align="left">Sample IDs</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <h3 style="margin-top:22px">Methodology</h3>
+      <p style="color:#555">
+        We compute per-metric pass rates from SOQL queries (COUNT() on targeted cohorts; sample IDs LIMIT 5).
+        Score is a weighted average; letter grades: A ≥90, B ≥80, C ≥70, D ≥60, else F. Stale stages use <code>LastStageChangeDate</code>.
+        “No activity” uses <code>LastActivityDate</code>. Permission breadth is detected via profile booleans; permset sprawl uses PSA aggregate counts.
+      </p>
+      <h3>Privacy</h3>
+      <p style="color:#555">Computed entirely in your browser. Only counts and record IDs are used to illustrate samples. No writes are performed.</p>
+      <p style="font-size:12px;color:#777;margin-top:20px">© CRM Hacker — Salesforce Health Grader</p>
+    </div>`;
+}
+function escapeHtml(s){return s.replace(/[&<>"']/g,(m)=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]))}
+async function downloadHTMLasPDF(html, filename){
+  const el = document.createElement('div'); el.innerHTML = html; document.body.appendChild(el);
+  await html2pdf().from(el).set({margin:10, filename, image:{type:'jpeg',quality:0.98}, html2canvas:{scale:2}, jsPDF:{unit:'mm', format:'a4', orientation:'portrait'}}).save();
+  document.body.removeChild(el);
+}
+
+/*** Events ***/
+qs('#btnLogin').addEventListener('click', startLogin);
+qs('#btnLogout').addEventListener('click', ()=>{ state.token=null; state.instanceUrl=null; qs('#btnLogin').style.display='inline-block'; qs('#btnLogout').style.display='none'; qs('#btnScan').disabled=true; toast('Disconnected'); });
+qs('#btnScan').addEventListener('click', runScan);
+qs('#btnPreview').addEventListener('click', ()=>downloadHTMLasPDF(makePreviewHTML(), 'Salesforce-Health-Preview.pdf'));
+qs('#btnUnlock').addEventListener('click', ()=>{
+  if(!qs('#email').value){ toast('Enter your email to unlock the full report'); return; }
+  qs('#btnFull').disabled=false; toast('Full report unlocked');
+});
+qs('#btnFull').addEventListener('click', ()=>{
+  if(!state.metrics.length){ toast('Run the scan first'); return; }
+  if(!qs('#email').value){ toast('Enter your email to unlock'); return; }
+  downloadHTMLasPDF(makeFullHTML(), 'Salesforce-Health-Full-Report.pdf');
+});
+
+/*** On load ***/
+handleCallback();
+</script>
+</body>
+</html>
