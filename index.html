@@ -169,7 +169,7 @@ async function startLogin(){
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
     prompt: 'login',
-    scope: 'full refresh_token offline_access openid'
+    scope: 'api refresh_token offline_access id'
   });
   sessionStorage.setItem('pkce_verifier', codeVerifier);
   location.assign(url.toString());
